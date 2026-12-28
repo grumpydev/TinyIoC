@@ -2783,7 +2783,8 @@ namespace TinyIoC
             /// Generally set to true for delegate style factories as CanResolve cannot delve
             /// into the delegates they contain.
             /// </summary>
-            public virtual bool AssumeConstruction { get { return false; } }
+            /// <param name="requestedType">Type user requested to be resolved</param>
+            public virtual bool AssumeConstruction(Type requestedType) { return false; }
 
             /// <summary>
             /// The type the factory instantiates
@@ -2921,7 +2922,7 @@ namespace TinyIoC
 
             private Func<TinyIoCContainer, NamedParameterOverloads, object> _factory;
 
-            public override bool AssumeConstruction { get { return true; } }
+            public override bool AssumeConstruction(Type requestedType) { return true; }
 
             public override Type CreatesType { get { return this.registerType; } }
 
@@ -2993,7 +2994,7 @@ namespace TinyIoC
 
             private WeakReference _factory;
 
-            public override bool AssumeConstruction { get { return true; } }
+            public override bool AssumeConstruction(Type requestedType) { return true; }
 
             public override Type CreatesType { get { return this.registerType; } }
 
@@ -3060,7 +3061,7 @@ namespace TinyIoC
             private readonly Type registerImplementation;
             private object _instance;
 
-            public override bool AssumeConstruction { get { return true; } }
+            public override bool AssumeConstruction(Type requestedType) { return true; }
 
             public InstanceFactory(Type registerType, Type registerImplementation, object instance)
             {
@@ -3198,12 +3199,15 @@ namespace TinyIoC
 
         /// <summary>
         /// A factory that lazy instantiates a type and always returns the same instance
+        /// 
+        /// An open generic registration has one instance for each closed type that is requested
         /// </summary>
         private class SingletonFactory : ObjectFactoryBase, IDisposable
         {
             private readonly Type registerType;
             private readonly Type registerImplementation;
             private readonly object SingletonLock = new object();
+            private readonly SafeDictionary<Type, object> _ClosedGenericInstances;
             private object _Current;
 
             public SingletonFactory(Type registerType, Type registerImplementation)
@@ -3220,12 +3224,21 @@ namespace TinyIoC
 
                 this.registerType = registerType;
                 this.registerImplementation = registerImplementation;
+
+                if (registerImplementation.IsGenericTypeDefinition())
+                    _ClosedGenericInstances = new SafeDictionary<Type, object>();
             }
 
             //If we've already got an instance we don't need to construct another,
             //returning true here tells the resolve code not to bother calling
             //expensive reflection methods to find constructor details we aren't going to use.
-            public override bool AssumeConstruction => _Current != null;
+            public override bool AssumeConstruction(Type requestedType)
+            {
+                if (_ClosedGenericInstances != null)
+                    return _ClosedGenericInstances.TryGetValue(requestedType, out _);
+
+                return _Current != null;
+            }
 
 			      public override Type CreatesType
             {
@@ -3237,6 +3250,9 @@ namespace TinyIoC
                 if (parameters.Count != 0)
                     throw new ArgumentException("Cannot specify parameters for singleton types");
 
+                if (_ClosedGenericInstances != null)
+                    return GetClosedGenericInstance(requestedType, container, options);
+
                 //Avoid unnecessary lock when object already constructed (need to keep null check inside lock though)
                 //(this is most likely to help perf in multi-threaded environments like asp.net, but may provide a small
                 //performance boost even for single threaded use)
@@ -3247,6 +3263,23 @@ namespace TinyIoC
                         _Current = container.ConstructType(requestedType, this.registerImplementation, Constructor, options);
 
                 return _Current;
+            }
+
+            private object GetClosedGenericInstance(Type requestedType, TinyIoCContainer container, ResolveOptions options)
+            {
+                if (_ClosedGenericInstances.TryGetValue(requestedType, out var instance))
+                    return instance;
+
+                lock (SingletonLock)
+                {
+                    if (!_ClosedGenericInstances.TryGetValue(requestedType, out instance))
+                    {
+                        instance = container.ConstructType(requestedType, this.registerImplementation, Constructor, options);
+                        _ClosedGenericInstances[requestedType] = instance;
+                    }
+                }
+
+                return instance;
             }
 
             public override ObjectFactoryBase SingletonVariant
@@ -3281,6 +3314,9 @@ namespace TinyIoC
 
             public void Dispose()
             {
+                if (_ClosedGenericInstances != null)
+                    _ClosedGenericInstances.Dispose();
+
                 if (this._Current == null)
                     return;
 
@@ -3687,7 +3723,7 @@ namespace TinyIoC
             ObjectFactoryBase factory;
             if (_RegisteredTypes.TryGetValue(new TypeRegistration(checkType, name), out factory))
             {
-                if (factory.AssumeConstruction)
+                if (factory.AssumeConstruction(checkType))
                     return true;
 
                 if (factory.Constructor == null)
@@ -3702,7 +3738,7 @@ namespace TinyIoC
                 // if the type is registered as an open generic, then see if the open generic is registered
                 if (_RegisteredTypes.TryGetValue(new TypeRegistration(checkType.GetGenericTypeDefinition(), name), out factory))
                 {
-                    if (factory.AssumeConstruction)
+                    if (factory.AssumeConstruction(checkType))
                         return true;
 
                     if (factory.Constructor == null)
@@ -3723,7 +3759,7 @@ namespace TinyIoC
             {
                 if (_RegisteredTypes.TryGetValue(new TypeRegistration(checkType), out factory))
                 {
-                    if (factory.AssumeConstruction)
+                    if (factory.AssumeConstruction(checkType))
                         return true;
 
                     return GetBestConstructor(factory.CreatesType, parameters, options) != null;
