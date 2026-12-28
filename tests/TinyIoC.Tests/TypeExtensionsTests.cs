@@ -169,5 +169,68 @@ namespace TinyIoC.Tests.TypeExtensions
             Assert.AreEqual(firstGenericParameter, method.GetGenericArguments()[0]);
             Assert.AreEqual(secondGenericParameter, method.GetGenericArguments()[1]);
         }
+
+        [TestMethod]
+        public void GetGenericMethod_NoMatchingMethod_ReturnsNull()
+        {
+            // Arrange
+            var genericParameters = new Type[] { typeof(ITestInterface) };
+
+            // Act
+            var method = typeof(TinyIoCContainer).GetGenericMethod(
+                BindingFlags.Public | BindingFlags.Instance,
+                "NoSuchMethod",
+                genericParameters,
+                new Type[] { });
+
+            // Assert
+            Assert.IsNull(method);
+        }
+
+        [TestMethod]
+        public void GetGenericMethod_SameArgumentsTwice_ReturnsCachedMethod()
+        {
+            // Arrange
+            Func<MethodInfo> getMethod = () => typeof(TinyIoCContainer).GetGenericMethod(
+                BindingFlags.Public | BindingFlags.Instance,
+                "Register",
+                new Type[] { typeof(ClassImplementingITestInterface) },
+                new Type[] { typeof(string) });
+
+            // Act
+            var first = getMethod();
+            var second = getMethod();
+
+            // Assert
+            Assert.AreSame(first, second);
+        }
+
+        [TestMethod]
+        public void GetGenericMethod_MoreThanOneMatchingMethod_Throws()
+        {
+            // Arrange
+            var sourceType = typeof(ClassWithAmbiguousMethods);
+
+            // Act
+            Action getMethod = () => sourceType.GetGenericMethod(
+                BindingFlags.Public | BindingFlags.Instance,
+                "Method",
+                new Type[] { typeof(int) },
+                new Type[] { typeof(int) });
+
+            // Assert
+            AssertHelper.ThrowsException<AmbiguousMatchException>(getMethod);
+        }
+
+        private class ClassWithAmbiguousMethods
+        {
+            public void Method<T>(T value)
+            {
+            }
+
+            public void Method<T>(int value)
+            {
+            }
+        }
     }
 }
